@@ -3,8 +3,6 @@ package redfish
 import (
 	"fmt"
 
-	"github.com/sirupsen/logrus"
-
 	"kubevirt.io/kubevirtbmc/pkg/generated/redfish/server"
 	"kubevirt.io/kubevirtbmc/pkg/util"
 )
@@ -130,17 +128,6 @@ func (h *handler) applyBootOrder(computerSystem *server.ComputerSystemV1220Compu
 	// Says which of the two boot-order mechanisms this system honours. Without
 	// it a client cannot tell whether to trust BootOrder or the override trio.
 	computerSystem.Boot.BootOrderPropertySelection = server.COMPUTERSYSTEMV1220BOOTORDERTYPES_BOOT_ORDER
-}
-
-// logBootConfiguration records what the boot surface reports, once at startup.
-// A client that rejects the boot order says only that it did not match, never
-// which name it saw, so the served name has to be greppable from this side.
-func (h *handler) logBootConfiguration() {
-	logrus.WithFields(logrus.Fields{
-		"bootOptionReference": httpBootOptionReference,
-		"displayName":         h.httpBootDisplayName(),
-		"nic":                 h.bootNICID(),
-	}).Info("Serving boot options")
 }
 
 // applyServedNavigationLinks brings the ComputerSystem's advertised links into

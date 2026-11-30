@@ -164,6 +164,10 @@ func (d *dellAttributesResource) servePatch(w http.ResponseWriter, r *http.Reque
 // These are registered outside the generated route table because Redfish does
 // not define them; they are a Dell OEM extension. They are registered behind
 // the same auth middleware as every other Manager subresource.
+//
+// The manager id stays the caller's to give, as it is for registerDellJobRoutes.
+//
+//nolint:unparam
 func registerDellOemRoutes(router *mux.Router, authMiddleware mux.MiddlewareFunc, managerID string) {
 	resource := newDellAttributesResource(managerID)
 

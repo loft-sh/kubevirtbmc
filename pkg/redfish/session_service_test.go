@@ -136,7 +136,7 @@ func do(t *testing.T, srv *httptest.Server, method, path string, body any) (int,
 
 	resp, err := http.DefaultClient.Do(req)
 	require.NoError(t, err)
-	defer resp.Body.Close()
+	defer resp.Body.Close() //nolint:errcheck
 
 	var decoded map[string]any
 	_ = json.NewDecoder(resp.Body).Decode(&decoded)

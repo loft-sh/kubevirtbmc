@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/gorilla/mux"
 	"github.com/sirupsen/logrus"
 	"kubevirt.io/kubevirtbmc/pkg/generated/redfish/server"
 	"kubevirt.io/kubevirtbmc/pkg/resourcemanager"
@@ -25,6 +26,20 @@ type Emulator struct {
 }
 
 func NewEmulator(ctx context.Context, port int, bmcUser string, bmcPassword string, resourceManager resourcemanager.ResourceManager) *Emulator {
+	return &Emulator{
+		ctx:         ctx,
+		port:        port,
+		bmcUser:     bmcUser,
+		bmcPassword: bmcPassword,
+		server: &http.Server{
+			Addr:    fmt.Sprintf(":%d", port),
+			Handler: canonicalizeTrailingSlash(newRouter(bmcUser, bmcPassword, resourceManager)),
+		},
+	}
+}
+
+// newRouter holds every route the emulator serves.
+func newRouter(bmcUser string, bmcPassword string, resourceManager resourcemanager.ResourceManager) *mux.Router {
 	apiService := NewAPIService(bmcUser, bmcPassword, resourceManager)
 	apiController := server.NewDefaultAPIController(apiService)
 	authMiddleware := session.AuthMiddleware(bmcUser, bmcPassword)
@@ -43,16 +58,7 @@ func NewEmulator(ctx context.Context, port int, bmcUser string, bmcPassword stri
 		registerDellJobRoutes(router, authMiddleware, resourcemanager.DefaultManagerId)
 	}
 
-	return &Emulator{
-		ctx:         ctx,
-		port:        port,
-		bmcUser:     bmcUser,
-		bmcPassword: bmcPassword,
-		server: &http.Server{
-			Addr:    fmt.Sprintf(":%d", port),
-			Handler: canonicalizeTrailingSlash(router),
-		},
-	}
+	return router
 }
 
 // canonicalizeTrailingSlash serves `/redfish/v1/Foo/` as `/redfish/v1/Foo`

@@ -151,6 +151,12 @@ func (h *handler) applyServedNavigationLinks(computerSystem *server.ComputerSyst
 		OdataId: fmt.Sprintf("/redfish/v1/Systems/%s/SecureBoot", computerSystem.Id),
 	}
 
+	// Bios is served as well, and a client that follows references reaches it
+	// only through this one.
+	computerSystem.Bios = server.OdataV4IdRef{
+		OdataId: fmt.Sprintf("/redfish/v1/Systems/%s/Bios", computerSystem.Id),
+	}
+
 	// Zero value serializes to nothing once empty objects are pruned, so these
 	// disappear from the payload rather than going out as unreachable links.
 	computerSystem.NetworkInterfaces = server.OdataV4IdRef{}

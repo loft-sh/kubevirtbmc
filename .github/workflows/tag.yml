@@ -7,6 +7,8 @@ on:
 
 jobs:
   build-tag:
+    # Publishes to the upstream project's registry, with credentials only that repository has.
+    if: github.repository == 'kubevirtbmc/kubevirtbmc'
     runs-on: ubuntu-latest
     permissions:
       contents: write

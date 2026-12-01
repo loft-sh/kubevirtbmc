@@ -3,11 +3,6 @@ name: Release
 on:
   push:
     tags: ['v*.*.*']
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: Existing tag to release again
-        required: true
 
 concurrency:
   group: release-${{ github.ref }}
@@ -18,7 +13,7 @@ permissions:
 
 env:
   IMAGE: ghcr.io/${{ github.repository }}/virtbmc
-  VERSION: ${{ inputs.tag || github.ref_name }}
+  VERSION: ${{ github.ref_name }}
 
 jobs:
   release:
@@ -34,7 +29,6 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
-          ref: ${{ inputs.tag || github.ref }}
           persist-credentials: false
       # The action reports an invalid version and does not fail on it.
       - id: version
@@ -42,10 +36,16 @@ jobs:
         with:
           version: ${{ env.VERSION }}
       - if: steps.version.outputs.is_valid != 'true'
-        run: exit 1
-      # A dispatched run starts from the default branch, so github.sha is not the tag's commit.
-      - id: commit
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "::error::${VERSION} is not a semantic version"
+          exit 1
+      # A semantic version may carry build metadata after a "+", which an image tag cannot.
+      - name: Check that the version can be an image tag
+        run: |
+          [[ "${VERSION}" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || {
+            echo "::error::${VERSION} cannot be an image tag: letters, digits, '_', '.' and '-' only"
+            exit 1
+          }
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
@@ -66,10 +66,10 @@ jobs:
           push: true
           tags: ${{ env.IMAGE }}:${{ env.VERSION }}
           build-args: |
-            LINKFLAGS=-X main.AppVersion=${{ env.VERSION }} -X main.GitCommit=${{ steps.commit.outputs.sha }}
+            LINKFLAGS=-X main.AppVersion=${{ env.VERSION }} -X main.GitCommit=${{ github.sha }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-            org.opencontainers.image.revision=${{ steps.commit.outputs.sha }}
+            org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.version=${{ env.VERSION }}
       - name: Sign the image
         env:
@@ -91,7 +91,6 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
-          ref: ${{ inputs.tag || github.ref }}
           persist-credentials: false
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - uses: sigstore/cosign-installer@cad07c2e89fa2edd6e2d7bab4c1aa38e53f76003 # v4.1.1

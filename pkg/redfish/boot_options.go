@@ -3,8 +3,6 @@ package redfish
 import (
 	"fmt"
 
-	"github.com/sirupsen/logrus"
-
 	"kubevirt.io/kubevirtbmc/pkg/generated/redfish/server"
 	"kubevirt.io/kubevirtbmc/pkg/util"
 )
@@ -132,17 +130,6 @@ func (h *handler) applyBootOrder(computerSystem *server.ComputerSystemV1220Compu
 	computerSystem.Boot.BootOrderPropertySelection = server.COMPUTERSYSTEMV1220BOOTORDERTYPES_BOOT_ORDER
 }
 
-// logBootConfiguration records what the boot surface reports, once at startup.
-// A client that rejects the boot order says only that it did not match, never
-// which name it saw, so the served name has to be greppable from this side.
-func (h *handler) logBootConfiguration() {
-	logrus.WithFields(logrus.Fields{
-		"bootOptionReference": httpBootOptionReference,
-		"displayName":         h.httpBootDisplayName(),
-		"nic":                 h.bootNICID(),
-	}).Info("Serving boot options")
-}
-
 // applyServedNavigationLinks brings the ComputerSystem's advertised links into
 // line with what is actually served.
 //
@@ -162,6 +149,12 @@ func (h *handler) applyServedNavigationLinks(computerSystem *server.ComputerSyst
 
 	computerSystem.SecureBoot = server.OdataV4IdRef{
 		OdataId: fmt.Sprintf("/redfish/v1/Systems/%s/SecureBoot", computerSystem.Id),
+	}
+
+	// Bios is served as well, and a client that follows references reaches it
+	// only through this one.
+	computerSystem.Bios = server.OdataV4IdRef{
+		OdataId: fmt.Sprintf("/redfish/v1/Systems/%s/Bios", computerSystem.Id),
 	}
 
 	// Zero value serializes to nothing once empty objects are pruned, so these

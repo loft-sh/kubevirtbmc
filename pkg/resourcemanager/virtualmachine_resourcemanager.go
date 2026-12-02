@@ -12,6 +12,7 @@ import (
 	"github.com/sirupsen/logrus"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/wait"
 	kubevirtv1 "kubevirt.io/api/core/v1"
 	cdiclient "kubevirt.io/client-go/containerizeddataimporter"
 	kvclient "kubevirt.io/client-go/kubevirt"
@@ -26,6 +27,9 @@ const (
 	defaultManagerName      = "Manager"
 	defaultVirtualMediaId   = "CD1"
 	defaultVirtualMediaName = "Virtual Media"
+
+	vmiStopTimeout      = 45 * time.Second
+	vmiStopPollInterval = 250 * time.Millisecond
 )
 
 // Fixed namespaces for the UUIDv5 derivations in resourceUUIDs. They are
@@ -344,26 +348,49 @@ func (m *VirtualMachineResourceManager) GetPowerStatus() (bool, error) {
 }
 
 func (m *VirtualMachineResourceManager) PowerOn() error {
-	_, err := m.virtClient.KubevirtV1().VirtualMachineInstances(m.namespace).
+	vmi, err := m.virtClient.KubevirtV1().VirtualMachineInstances(m.namespace).
 		Get(m.ctx, m.name, metav1.GetOptions{})
 	if err == nil {
-		return nil
-	}
-	if !apierrors.IsNotFound(err) {
+		if vmi.DeletionTimestamp == nil {
+			return nil
+		}
+		// A client that powers a machine off and straight back on sends the second
+		// request while the VMI is still shutting down, and KubeVirt refuses to start
+		// a VM whose VMI is still running.
+		if err := m.waitForVMIGone(); err != nil {
+			return fmt.Errorf("waiting for VMI %s/%s to stop: %w", m.namespace, m.name, err)
+		}
+	} else if !apierrors.IsNotFound(err) {
 		return fmt.Errorf("failed to get VMI %s/%s: %w", m.namespace, m.name, err)
 	}
 	return m.virtClient.KubevirtV1().VirtualMachines(m.namespace).
 		Start(m.ctx, m.name, &kubevirtv1.StartOptions{})
 }
 
+func (m *VirtualMachineResourceManager) waitForVMIGone() error {
+	return wait.PollUntilContextTimeout(m.ctx, vmiStopPollInterval, vmiStopTimeout, true,
+		func(ctx context.Context) (bool, error) {
+			_, err := m.virtClient.KubevirtV1().VirtualMachineInstances(m.namespace).
+				Get(ctx, m.name, metav1.GetOptions{})
+			if apierrors.IsNotFound(err) {
+				return true, nil
+			}
+			return false, err
+		})
+}
+
 func (m *VirtualMachineResourceManager) PowerOff() error {
-	_, err := m.virtClient.KubevirtV1().VirtualMachineInstances(m.namespace).
+	vmi, err := m.virtClient.KubevirtV1().VirtualMachineInstances(m.namespace).
 		Get(m.ctx, m.name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("failed to get VMI %s/%s: %w", m.namespace, m.name, err)
+	}
+	// Once the first stop has halted the VM, KubeVirt answers a second one with a conflict.
+	if vmi.DeletionTimestamp != nil {
+		return nil
 	}
 	return m.virtClient.KubevirtV1().VirtualMachines(m.namespace).
 		Stop(m.ctx, m.name, &kubevirtv1.StopOptions{})

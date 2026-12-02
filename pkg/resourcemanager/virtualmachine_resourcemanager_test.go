@@ -8,7 +8,10 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	k8stesting "k8s.io/client-go/testing"
 	kubevirtv1 "kubevirt.io/api/core/v1"
 	cdifake "kubevirt.io/client-go/containerizeddataimporter/fake"
 	kubevirtfake "kubevirt.io/client-go/kubevirt/fake"
@@ -557,6 +560,125 @@ func TestVirtualMachineResourceManager_PowerOff(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
+		})
+	}
+}
+
+var vmiResource = kubevirtv1.GroupVersion.WithResource("virtualmachineinstances")
+
+func runningVMI() *kubevirtv1.VirtualMachineInstance {
+	return builder.NewVirtualMachineInstanceBuilder(testNamespace, testVMName).Build()
+}
+
+// stoppingVMI is what a stop leaves behind until the guest is gone: the VMI, marked for deletion.
+func stoppingVMI() *kubevirtv1.VirtualMachineInstance {
+	vmi := runningVMI()
+	now := metav1.Now()
+	vmi.DeletionTimestamp = &now
+	return vmi
+}
+
+func newPowerTestManager(
+	t *testing.T, ctx context.Context, vmi *kubevirtv1.VirtualMachineInstance,
+) (*VirtualMachineResourceManager, *kubevirtfake.Clientset) {
+	t.Helper()
+	fakeVirtClient := kubevirtfake.NewSimpleClientset(
+		builder.NewVirtualMachineBuilder(testNamespace, testVMName).Build())
+	if vmi != nil {
+		require.NoError(t, fakeVirtClient.Tracker().Add(vmi))
+	}
+	return &VirtualMachineResourceManager{
+		ctx:        ctx,
+		virtClient: fakeVirtClient,
+		namespace:  testNamespace,
+		name:       testVMName,
+	}, fakeVirtClient
+}
+
+func requestsSent(fakeVirtClient *kubevirtfake.Clientset, subresource string) int {
+	sent := 0
+	for _, action := range fakeVirtClient.Actions() {
+		if action.GetSubresource() == subresource {
+			sent++
+		}
+	}
+	return sent
+}
+
+func TestVirtualMachineResourceManager_PowerOnRequestsAStartOnlyWhenTheVMIsOff(t *testing.T) {
+	testCases := []struct {
+		name         string
+		vmi          *kubevirtv1.VirtualMachineInstance
+		expectStarts int
+	}{
+		{name: "No VMI: the machine is off and gets started", vmi: nil, expectStarts: 1},
+		{name: "Running VMI: the machine is on already", vmi: runningVMI(), expectStarts: 0},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			vmrm, fakeVirtClient := newPowerTestManager(t, context.Background(), tc.vmi)
+
+			require.NoError(t, vmrm.PowerOn())
+			require.Equal(t, tc.expectStarts, requestsSent(fakeVirtClient, "start"))
+		})
+	}
+}
+
+func TestVirtualMachineResourceManager_PowerOnStartsAStoppingVMOnceItsVMIIsGone(t *testing.T) {
+	vmrm, fakeVirtClient := newPowerTestManager(t, context.Background(), stoppingVMI())
+
+	looks := 0
+	fakeVirtClient.PrependReactor("get", "virtualmachineinstances",
+		func(k8stesting.Action) (bool, runtime.Object, error) {
+			looks++
+			if looks == 3 {
+				require.NoError(t, fakeVirtClient.Tracker().Delete(vmiResource, testNamespace, testVMName))
+			}
+			return false, nil, nil
+		})
+	fakeVirtClient.PrependReactor("put", "virtualmachines",
+		func(action k8stesting.Action) (bool, runtime.Object, error) {
+			if action.GetSubresource() == "start" {
+				_, err := fakeVirtClient.Tracker().Get(vmiResource, testNamespace, testVMName)
+				require.True(t, apierrors.IsNotFound(err), "start requested while the VMI is still there")
+			}
+			return false, nil, nil
+		})
+
+	require.NoError(t, vmrm.PowerOn())
+	require.Equal(t, 1, requestsSent(fakeVirtClient, "start"))
+}
+
+func TestVirtualMachineResourceManager_PowerOnFailsWhenAStoppingVMINeverGoes(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*vmiStopPollInterval)
+	defer cancel()
+	vmrm, fakeVirtClient := newPowerTestManager(t, ctx, stoppingVMI())
+
+	err := vmrm.PowerOn()
+
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.ErrorContains(t, err, "waiting for VMI "+testNamespace+"/"+testVMName+" to stop")
+	require.Zero(t, requestsSent(fakeVirtClient, "start"))
+}
+
+func TestVirtualMachineResourceManager_PowerOffRequestsAStopOnlyWhenTheVMIsRunning(t *testing.T) {
+	testCases := []struct {
+		name        string
+		vmi         *kubevirtv1.VirtualMachineInstance
+		expectStops int
+	}{
+		{name: "Running VMI: the machine gets stopped", vmi: runningVMI(), expectStops: 1},
+		{name: "Stopping VMI: the stop was requested already", vmi: stoppingVMI(), expectStops: 0},
+		{name: "No VMI: the machine is off already", vmi: nil, expectStops: 0},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			vmrm, fakeVirtClient := newPowerTestManager(t, context.Background(), tc.vmi)
+
+			require.NoError(t, vmrm.PowerOff())
+			require.Equal(t, tc.expectStops, requestsSent(fakeVirtClient, "stop"))
 		})
 	}
 }
